@@ -212,7 +212,12 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
 
     /// Sends the keyboard view's caret to Godot when only the caret moved.
     @MainActor
-    private static func reportCaret(_ view: UITextView) {
+    private static func reportCaret(_ view: UITextView, fromFloat: Bool = false) {
+        // During a space-bar drag only our own floating-cursor moves count:
+        // UIKit keeps setting the hidden view's selection back to the end.
+        if floatActive && !fromFloat {
+            return
+        }
         // If the text changed, Godot's own observeTextChange: is handling it.
         let text = view.text ?? ""
         guard text == (view.value(forKey: "previousText") as? String ?? "") else {
@@ -273,6 +278,8 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
                 BudgetBankNative.floatUpdates = 0
                 BudgetBankNative.floatMinX = point.x
                 BudgetBankNative.floatMaxX = point.x
+                BudgetBankNative.floatActive = true
+                BudgetBankNative.measureCharacters(view, beginX: point.x)
                 NSLog("BBNative float begin at (%.0f, %.0f), view %.0fx%.0f, hidden %d, selection %d+%d",
                       point.x, point.y, view.bounds.width, view.bounds.height,
                       view.isHidden ? 1 : 0, view.selectedRange.location, view.selectedRange.length)
@@ -288,10 +295,10 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
                 BudgetBankNative.floatUpdates += 1
                 BudgetBankNative.floatMinX = min(BudgetBankNative.floatMinX, point.x)
                 BudgetBankNative.floatMaxX = max(BudgetBankNative.floatMaxX, point.x)
-                var offset = -2
-                if let pos = view.closestPosition(to: point) {
-                    offset = view.offset(from: view.beginningOfDocument, to: pos)
-                }
+                // UIKit's closestPosition(to:) answers the end of the text for
+                // every point in this hidden view (iPhone 2026-10-19: x 1..481,
+                // always 10), so use the character positions measured at begin.
+                let offset = BudgetBankNative.offsetNearest(x: point.x)
                 // Updates come many times a second: log when the character
                 // under the point changes, and every 15th update.
                 if offset != BudgetBankNative.lastLoggedOffset || BudgetBankNative.floatUpdates % 15 == 0 {
@@ -307,10 +314,11 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
                 let length = (view.text ?? "").utf16.count
                 if offset >= 0 && offset <= length {
                     let wanted = NSRange(location: offset, length: 0)
+                    BudgetBankNative.floatWanted = wanted
                     if !NSEqualRanges(view.selectedRange, wanted) {
                         view.selectedRange = wanted
                     }
-                    BudgetBankNative.reportCaret(view)
+                    BudgetBankNative.reportCaret(view, fromFloat: true)
                 }
             }
             if class_addMethod(cls, updateSel, imp_implementationWithBlock(block), "v@:{CGPoint=dd}") { added += 1 }
@@ -321,16 +329,66 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
             let callSuper = unsafeBitCast(method_getImplementation(m), to: VoidFn.self)
             let block: @convention(block) (UITextView) -> Void = { view in
                 callSuper(view, endSel)
+                // UIKit may put its own (end-of-text) selection back here.
+                if let wanted = BudgetBankNative.floatWanted,
+                   NSMaxRange(wanted) <= (view.text ?? "").utf16.count,
+                   !NSEqualRanges(view.selectedRange, wanted) {
+                    view.selectedRange = wanted
+                }
                 NSLog("BBNative float end, selection %d+%d, %d updates, x %.0f..%.0f",
                       view.selectedRange.location, view.selectedRange.length,
                       BudgetBankNative.floatUpdates, BudgetBankNative.floatMinX, BudgetBankNative.floatMaxX)
-                // In case UIKit set the final range without the setter.
-                BudgetBankNative.reportCaret(view)
+                BudgetBankNative.reportCaret(view, fromFloat: true)
+                BudgetBankNative.floatActive = false
+                BudgetBankNative.floatWanted = nil
             }
             if class_addMethod(cls, endSel, imp_implementationWithBlock(block), "v@:") { added += 1 }
         }
         NSLog("BBNative caret: floating cursor methods hooked %d/3", added)
         return added == 3
+    }
+
+    nonisolated(unsafe) private static var floatActive = false
+    nonisolated(unsafe) private static var floatWanted: NSRange? = nil
+    /// (UTF-16 offset, x in the view) for every caret spot, measured at begin.
+    nonisolated(unsafe) private static var caretSpots: [(offset: Int, x: CGFloat)] = []
+
+    /// Measures where the caret sits before each character with the view's
+    /// font. The floating cursor's begin point is at the current caret, so
+    /// that pins the measured positions to the view's coordinates (any text
+    /// inset or line padding drops out).
+    @MainActor
+    private static func measureCharacters(_ view: UITextView, beginX: CGFloat) {
+        let ns = (view.text ?? "") as NSString
+        let font = view.font ?? UIFont.systemFont(ofSize: 17)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        var spots: [(offset: Int, x: CGFloat)] = [(offset: 0, x: 0)]
+        var i = 0
+        while i < ns.length {
+            i = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: i))
+            let width = (ns.substring(to: i) as NSString).size(withAttributes: attrs).width
+            spots.append((offset: i, x: width))
+        }
+        let caret = min(max(view.selectedRange.location, 0), ns.length)
+        let caretX = spots.first(where: { $0.offset >= caret })?.x ?? (spots.last?.x ?? 0)
+        let shift = beginX - caretX
+        caretSpots = spots.map { (offset: $0.offset, x: $0.x + shift) }
+        NSLog("BBNative float measured %d spots, text width %.0f, shift %.0f",
+              caretSpots.count, spots.last?.x ?? 0, shift)
+    }
+
+    /// The caret spot closest to `x` (UTF-16 offset), or -2 if nothing was measured.
+    private static func offsetNearest(x: CGFloat) -> Int {
+        var best = -2
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for spot in caretSpots {
+            let d = abs(spot.x - x)
+            if d < bestDist {
+                bestDist = d
+                best = spot.offset
+            }
+        }
+        return best
     }
 
     nonisolated(unsafe) private static var lastLoggedOffset = -1
