@@ -58,3 +58,8 @@ BudgetBuddy's installed copies already have this change. Not committed yet (comm
 - `relink_without_swiftsyntax.sh`: adds `-framework LinkKit` when relinking this module for iOS.
 - `doc_classes/BudgetBankNative.xml`: the new method + signals (stubs are generated from it).
 - Written without compiling (no Xcode where it was written). First `make budgetbank-package` checks it.
+
+## 2026-12-27: app switcher cover (BudgetBank SECURITY.md P10)
+- `BudgetBankNative.swift`: `install_app_switcher_cover(r, g, b) -> Bool` lays a plain view of that colour over the key window on `UIApplication.willResignActiveNotification` and removes it on `didBecomeActiveNotification`; `is_app_switcher_cover_shown()`. Godot's own cover came too late: iOS takes the app switcher picture before Godot draws again (E's phone test). Called from BudgetBank's `Native.gd` with the loading screen's colour.
+- Build note: `make budgetbank-package` stopped with "Failed to find credentials for 'https://github.com' in keychain: status -128" while downloading LinkKit. The download is public, so build with `XCODEBUILD_SETTINGS='-skipPackagePluginValidation -skipMacroValidation -packageAuthorizationProvider netrc CODE_SIGNING_ALLOWED=NO OTHER_LDFLAGS="-Xlinker -headerpad_max_install_names"'`.
+- Installed into BudgetBuddy: only `addons/GodotApplePluginsBudgetBankNative/bin` (the Runtime rebuilt too but was not copied).

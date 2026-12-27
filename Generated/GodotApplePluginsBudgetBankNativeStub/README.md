@@ -9,7 +9,7 @@ This run was filtered to: `BudgetBankNative` (plus any documented parent classes
 ## Generated Surface
 
 - Classes: 1
-- Methods: 4
+- Methods: 6
 - Members: 0
 - Signals: 3
 - Integer constants: 0

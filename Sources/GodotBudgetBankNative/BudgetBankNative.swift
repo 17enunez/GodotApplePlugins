@@ -133,6 +133,90 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
     }
 #endif
 
+    /// App switcher cover (BudgetBank SECURITY.md D9 / P10, E 2026-12-27).
+    /// iOS takes the app switcher picture before Godot can draw another
+    /// frame, so Godot's own cover came too late and the picture showed the
+    /// budget. This lays a plain view of colour (r, g, b, 0-1) over the whole
+    /// window as soon as iOS says the app is leaving the front
+    /// (willResignActive: app switcher, Home, Control Center, a system sheet)
+    /// and removes it when the app is active again. Returns true when the
+    /// observers are on (safe to call more than once; later calls change the
+    /// colour). iOS only.
+    @Callable
+    func install_app_switcher_cover(r: Double, g: Double, b: Double) -> Bool {
+#if os(iOS)
+        return MainActor.assumeIsolated {
+            BudgetBankNative.coverColor = UIColor(red: r, green: g, blue: b, alpha: 1)
+            return BudgetBankNative.installCoverOnce()
+        }
+#else
+        return false
+#endif
+    }
+
+    /// True while the native cover is on screen (for the game's own checks).
+    @Callable
+    func is_app_switcher_cover_shown() -> Bool {
+#if os(iOS)
+        return MainActor.assumeIsolated { BudgetBankNative.coverView?.superview != nil }
+#else
+        return false
+#endif
+    }
+
+#if os(iOS)
+    nonisolated(unsafe) private static var coverColor = UIColor.black
+    nonisolated(unsafe) private static var coverView: UIView?
+    nonisolated(unsafe) private static var coverObservers: [NSObjectProtocol] = []
+
+    @MainActor
+    private static func installCoverOnce() -> Bool {
+        if !coverObservers.isEmpty {
+            return true
+        }
+        let center = NotificationCenter.default
+        coverObservers.append(center.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { BudgetBankNative.showCover() }
+        })
+        coverObservers.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { BudgetBankNative.hideCover() }
+        })
+        return true
+    }
+
+    /// Over everything in the game's window, including a sheet it presented
+    /// (Plaid Link): those live in the same window, under a view added last.
+    @MainActor
+    private static func showCover() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else {
+            return
+        }
+        let cover = coverView ?? UIView()
+        coverView = cover
+        cover.backgroundColor = coverColor
+        cover.frame = window.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.isUserInteractionEnabled = false
+        cover.accessibilityElementsHidden = true
+        if cover.superview !== window {
+            cover.removeFromSuperview()
+            window.addSubview(cover)
+        }
+        window.bringSubviewToFront(cover)
+    }
+
+    @MainActor
+    private static func hideCover() {
+        coverView?.removeFromSuperview()
+    }
+#endif
+
     /// Godot 4.6's hidden keyboard view (GDTKeyboardInputView, a UITextView)
     /// doesn't implement textViewDidChangeSelection:, so caret moves made with
     /// the space-bar trackpad never reach the game. This adds that method to
