@@ -154,6 +154,18 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
 #endif
     }
 
+    /// Pauses the cover while a system sheet the game opened is up (Sign in
+    /// with Apple: iOS makes the app inactive to show it, and the cover would
+    /// put the sheet over a blank screen; E's phone test, 2026-12-27). Going
+    /// to the background still covers. The pause also ends by itself the next
+    /// time the app is active (the sheet closed), so it can't stick. iOS only.
+    @Callable
+    func set_app_switcher_cover_paused(paused: Bool) {
+#if os(iOS)
+        MainActor.assumeIsolated { BudgetBankNative.coverPaused = paused }
+#endif
+    }
+
     /// True while the native cover is on screen (for the game's own checks).
     @Callable
     func is_app_switcher_cover_shown() -> Bool {
@@ -168,6 +180,7 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
     nonisolated(unsafe) private static var coverColor = UIColor.black
     nonisolated(unsafe) private static var coverView: UIView?
     nonisolated(unsafe) private static var coverObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private static var coverPaused = false
 
     @MainActor
     private static func installCoverOnce() -> Bool {
@@ -178,12 +191,26 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
         coverObservers.append(center.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { _ in
+            MainActor.assumeIsolated {
+                if !BudgetBankNative.coverPaused {
+                    BudgetBankNative.showCover()
+                }
+            }
+        })
+        // In the background the app switcher picture is taken: always cover,
+        // even while a sheet paused it.
+        coverObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { _ in
             MainActor.assumeIsolated { BudgetBankNative.showCover() }
         })
         coverObservers.append(center.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { BudgetBankNative.hideCover() }
+            MainActor.assumeIsolated {
+                BudgetBankNative.coverPaused = false
+                BudgetBankNative.hideCover()
+            }
         })
         return true
     }

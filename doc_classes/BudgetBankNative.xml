@@ -37,6 +37,13 @@
 				Opens Plaid Link over the game with a link token from the server. The result arrives as [signal plaid_link_success] or [signal plaid_link_exit]. Returns [code]false[/code] if Link can't open. iOS only.
 			</description>
 		</method>
+		<method name="set_app_switcher_cover_paused">
+			<return type="void" />
+			<param index="0" name="paused" type="bool" />
+			<description>
+				While [code]true[/code], the app switcher cover doesn't turn on when the app only becomes inactive (a system sheet such as Sign in with Apple); going to the background still covers. Ends by itself when the app is active again. iOS only.
+			</description>
+		</method>
 		<method name="ping">
 			<return type="String" />
 			<description>
