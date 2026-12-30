@@ -385,6 +385,7 @@ budgetbank-package:
 	for fw in $(foreach f,$(SPLIT_FRAMEWORK_NAMES),$(CURDIR)/addons/$(f)/bin/$(f).framework) $(CURDIR)/addons/GodotApplePluginsRuntime/bin/$(SPLIT_RUNTIME_FRAMEWORK).framework; do \
 		codesign --force --sign - "$$fw"; \
 	done
+	$(MAKE) budgetbank-check-classes
 	# Plaid LinkKit (dynamic framework, iOS only, used by BudgetBankNative):
 	# ship its xcframework next to the module. The module's .gdextension lists
 	# it as an iOS dependency, so Godot's iOS export embeds it in the app
@@ -394,6 +395,19 @@ budgetbank-package:
 	rm -rf "$(CURDIR)/addons/GodotApplePluginsBudgetBankNative/bin/LinkKit.xcframework"; \
 	ditto "$$lk" "$(CURDIR)/addons/GodotApplePluginsBudgetBankNative/bin/LinkKit.xcframework"; \
 	echo "Copied $$lk"
+
+# Every Objective-C class in our iOS binaries has to be in the class list iOS
+# reads when the app starts; one that isn't crashes the app when it is used.
+budgetbank-check-classes:
+	@set -e; for b in $(CURDIR)/addons/GodotApplePluginsBudgetBankNative/bin/GodotApplePluginsBudgetBankNative.xcframework/ios-*/GodotApplePluginsBudgetBankNative.framework/GodotApplePluginsBudgetBankNative; do \
+		listed=$$(otool -arch arm64 -ov "$$b" | awk '$$1=="name"{print $$3}'); \
+		classes=$$(nm -arch arm64 "$$b" | sed -n 's/.* [dDsS] _OBJC_METACLASS_\$$_//p'); \
+		[ -n "$$classes" ] || { echo "no classes found in $$b" >&2; exit 1; }; \
+		for c in $$classes; do \
+			echo "$$listed" | grep -Fxq "$$c" || { echo "MISSING from the class list: $$c in $$b" >&2; exit 1; }; \
+		done; \
+		echo "class list ok: $$b"; \
+	done
 
 split-validate-built:
 	@set -e; \

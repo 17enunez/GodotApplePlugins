@@ -284,7 +284,11 @@ let package = Package(
                 .product(name: "LinkKit", package: "plaid-link-ios-spm", condition: .when(platforms: [.iOS])),
             ],
             path: "Sources/GodotBudgetBankNative",
-            swiftSettings: swiftSettings,
+            // Without -conditional-runtime-records: together with -dead_strip it leaves
+            // our UIKit subclasses out of the class list iOS reads, and the app crashes
+            // with "no class for metaclass" (Plaid's window, iPhone 2026-12-30).
+            // `make budgetbank-package` checks the list.
+            swiftSettings: [.unsafeFlags(["-Xfrontend", "-internalize-at-link", "-Xfrontend", "-lto=llvm-full"])],
             linkerSettings: linkerSettings
         ),
         .executableTarget(
