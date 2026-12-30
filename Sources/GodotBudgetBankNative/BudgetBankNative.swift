@@ -57,43 +57,107 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
 #endif
     }
 
-    /// Opens Plaid Link (LinkKit 7) over the game with a link_token from the
-    /// plaid-link-token Edge Function. The result comes back as
-    /// plaid_link_success / plaid_link_exit. Returns false when Link can't
-    /// open (not iOS, no window to present from, or Plaid rejects the token).
+    /// Opens Plaid Link inside a part of the screen: the game draws a popup
+    /// around it (scripts/UI/plaid_popup.gd). x, y, w and h are shares of the
+    /// screen (0-1). Everything outside stays the game's, its red X too.
+    /// False when Link can't open. iOS only.
     @Callable
-    func open_plaid_link(link_token: String) -> Bool {
+    func open_plaid_link(link_token: String, x: Double, y: Double, w: Double, h: Double) -> Bool {
 #if os(iOS) && canImport(LinkKit)
-        return MainActor.assumeIsolated { self.openPlaidLink(token: link_token) }
+        return MainActor.assumeIsolated {
+            self.openPlaidLink(token: link_token, area: CGRect(x: x, y: y, width: w, height: h))
+        }
 #else
         return false
+#endif
+    }
+
+    /// The popup moved or the screen turned: same shares as open_plaid_link.
+    @Callable
+    func move_plaid_link(x: Double, y: Double, w: Double, h: Double) {
+#if os(iOS) && canImport(LinkKit)
+        MainActor.assumeIsolated {
+            BudgetBankNative.plaidWindow?.area = CGRect(x: x, y: y, width: w, height: h)
+        }
+#endif
+    }
+
+    /// Cancels Plaid Link (the popup's red X, log out). Link has no call for
+    /// this, so its window goes and whatever it still answers is ignored; a
+    /// public token that was never exchanged connects nothing. Sends
+    /// plaid_link_exit without an error, like Link's own close button.
+    @Callable
+    func close_plaid_link() {
+#if os(iOS) && canImport(LinkKit)
+        MainActor.assumeIsolated {
+            if BudgetBankNative.endPlaidLink(BudgetBankNative.plaidFlow) {
+                self.plaid_link_exit.emit("", "", "")
+            }
+        }
+#endif
+    }
+
+    /// A tap in the game beside Link: closes the keyboard Link has open.
+    @Callable
+    func close_plaid_keyboard() {
+#if os(iOS) && canImport(LinkKit)
+        MainActor.assumeIsolated { _ = BudgetBankNative.plaidWindow?.endEditing(true) }
 #endif
     }
 
 #if os(iOS) && canImport(LinkKit)
     // LinkKit 7: the session must stay alive for the whole Link flow.
     nonisolated(unsafe) private static var plaidSession: PlaidLinkSession?
+    nonisolated(unsafe) private static var plaidWindow: PlaidLinkWindow?
+    // Which opening of Link an answer belongs to; a closed one's are ignored.
+    nonisolated(unsafe) private static var plaidFlow = 0
+
+    /// Takes Link away. False when that opening was over already.
+    @MainActor
+    private static func endPlaidLink(_ flow: Int) -> Bool {
+        guard flow == plaidFlow, plaidSession != nil else { return false }
+        plaidFlow += 1
+        plaidSession = nil
+        removePlaidWindow()
+        return true
+    }
 
     @MainActor
-    private func openPlaidLink(token: String) -> Bool {
-        guard let presenter = BudgetBankNative.topViewController() else {
-            NSLog("BBNative plaid: no view controller to present from")
+    private static func removePlaidWindow() {
+        guard let window = plaidWindow else { return }
+        plaidWindow = nil
+        window.endEditing(true)
+        window.isHidden = true
+        window.rootViewController = nil
+        gameWindow()?.makeKey()
+    }
+
+    @MainActor
+    private func openPlaidLink(token: String, area: CGRect) -> Bool {
+        guard let game = BudgetBankNative.gameWindow(), let scene = game.windowScene else {
+            NSLog("BBNative plaid: no window to open over")
             return false
         }
+        _ = BudgetBankNative.endPlaidLink(BudgetBankNative.plaidFlow)
+        let flow = BudgetBankNative.plaidFlow
         let target = self
         let configuration = LinkTokenConfiguration(
             token: token,
             onSuccess: { success in
-                BudgetBankNative.plaidSession = nil
-                NSLog("BBNative plaid: success")
-                target.plaid_link_success.emit(success.publicToken, String(describing: success.metadata))
+                MainActor.assumeIsolated {
+                    guard BudgetBankNative.endPlaidLink(flow) else { return }
+                    NSLog("BBNative plaid: success")
+                    target.plaid_link_success.emit(success.publicToken, String(describing: success.metadata))
+                }
             },
             onExit: { exit in
-                BudgetBankNative.plaidSession = nil
-                let code = exit.error.map { "\($0.errorCode)" } ?? ""
-                let message = exit.error?.errorMessage ?? ""
-                NSLog("BBNative plaid: exit %@", code)
-                target.plaid_link_exit.emit(code, message, String(describing: exit.metadata))
+                MainActor.assumeIsolated {
+                    guard BudgetBankNative.endPlaidLink(flow) else { return }
+                    let code = exit.error.map { "\($0.errorCode)" } ?? ""
+                    let message = exit.error?.errorMessage ?? ""
+                    NSLog("BBNative plaid: exit %@", code)
+                    target.plaid_link_exit.emit(code, message, String(describing: exit.metadata))
+                }
             },
             onEvent: nil,
             onLoad: {}
@@ -101,16 +165,23 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
         do {
             let session = try Plaid.createPlaidLinkSession(configuration: configuration)
             BudgetBankNative.plaidSession = session
-            // Present Link inside PlaidLinkHost so it stays inside the safe area
-            // (the game is landscape: full-screen Link ran under the camera
-            // cutout) and taps outside a field close the keyboard.
+            // Link gets a window of its own, over the game's. Inside the game's
+            // view its taps would also reach Godot.
             session.open(using: .custom({ linkViewController in
                 MainActor.assumeIsolated {
-                    presenter.present(PlaidLinkHost(content: linkViewController), animated: true)
+                    guard flow == BudgetBankNative.plaidFlow else { return }
+                    let window = PlaidLinkWindow(windowScene: scene)
+                    window.area = area
+                    window.rootViewController = PlaidLinkHost(
+                        content: linkViewController, turnsLike: game.rootViewController)
+                    window.makeKeyAndVisible()
+                    BudgetBankNative.plaidWindow = window
                 }
             }, { _ in
                 MainActor.assumeIsolated {
-                    presenter.dismiss(animated: true)
+                    if flow == BudgetBankNative.plaidFlow {
+                        BudgetBankNative.removePlaidWindow()
+                    }
                 }
             }))
             return true
@@ -119,17 +190,19 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
             return false
         }
     }
+#endif
 
-    /// The view controller on top (Godot's, or whatever it presented).
+#if os(iOS)
+    /// Godot's window, never Plaid Link's own.
     @MainActor
-    private static func topViewController() -> UIViewController? {
+    private static func gameWindow() -> UIWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+#if canImport(LinkKit)
+        let windows = scenes.flatMap { $0.windows }.filter { !($0 is PlaidLinkWindow) }
+#else
         let windows = scenes.flatMap { $0.windows }
-        var vc = (windows.first { $0.isKeyWindow } ?? windows.first)?.rootViewController
-        while let presented = vc?.presentedViewController {
-            vc = presented
-        }
-        return vc
+#endif
+        return windows.first { $0.isKeyWindow } ?? windows.first
     }
 #endif
 
@@ -215,15 +288,16 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
         return true
     }
 
-    /// Over everything in the game's window, including a sheet it presented
-    /// (Plaid Link): those live in the same window, under a view added last.
+    /// Over everything in the game's window. Plaid Link has a window of its own
+    /// above it: that one is made invisible meanwhile.
     @MainActor
     private static func showCover() {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap { $0.windows }
-        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else {
+        guard let window = gameWindow() else {
             return
         }
+#if canImport(LinkKit)
+        plaidWindow?.alpha = 0   // it is above the game's window; hiding it would lose its keyboard
+#endif
         let cover = coverView ?? UIView()
         coverView = cover
         cover.backgroundColor = coverColor
@@ -240,6 +314,9 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
 
     @MainActor
     private static func hideCover() {
+#if canImport(LinkKit)
+        plaidWindow?.alpha = 1
+#endif
         coverView?.removeFromSuperview()
     }
 #endif
@@ -523,36 +600,58 @@ class BudgetBankNative: RefCounted, @unchecked Sendable {
 }
 
 #if os(iOS) && canImport(LinkKit)
-/// Full-screen container for Plaid Link's view controller.
-/// - Link's view is pinned to the safe area (left/right/top), so in landscape
-///   nothing sits under the camera cutout; the white background fills the rest.
+/// Plaid Link's window: as large as the screen (so it turns with it), but only
+/// `area` of it is there; every tap beside it goes to the game underneath.
+@MainActor
+private final class PlaidLinkWindow: UIWindow {
+    /// Shares of the screen, 0-1.
+    var area = CGRect(x: 0, y: 0, width: 1, height: 1) {
+        didSet { rootViewController?.view.setNeedsLayout() }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self || hit === rootViewController?.view ? nil : hit
+    }
+}
+
+/// Holds Plaid Link's view controller in the window's `area`.
 /// - A tap that doesn't land on a field, button or link closes the keyboard,
 ///   and dragging Link's page closes it too.
 @MainActor
 private final class PlaidLinkHost: UIViewController, UIGestureRecognizerDelegate {
     private let content: UIViewController
+    private weak var game: UIViewController?
 
-    init(content: UIViewController) {
+    init(content: UIViewController, turnsLike game: UIViewController?) {
         self.content = content
+        self.game = game
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .fullScreen
     }
 
     required init?(coder: NSCoder) { nil }
 
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        game?.supportedInterfaceOrientations ?? .landscape
+    }
+    override var prefersStatusBarHidden: Bool { game?.prefersStatusBarHidden ?? true }
+    override var prefersHomeIndicatorAutoHidden: Bool { game?.prefersHomeIndicatorAutoHidden ?? false }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let area = (view.window as? PlaidLinkWindow)?.area else { return }
+        let all = view.bounds
+        content.view.frame = CGRect(
+            x: all.width * area.minX, y: all.height * area.minY,
+            width: all.width * area.width, height: all.height * area.height).integral
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .white
+        view.backgroundColor = .clear
         addChild(content)
-        content.view.translatesAutoresizingMaskIntoConstraints = false
+        content.view.clipsToBounds = true
         view.addSubview(content.view)
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            content.view.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            content.view.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            content.view.topAnchor.constraint(equalTo: safe.topAnchor),
-            content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
         content.didMove(toParent: self)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))

@@ -9,6 +9,18 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="close_plaid_keyboard">
+			<return type="void" />
+			<description>
+				Closes the keyboard Plaid Link has open. iOS only.
+			</description>
+		</method>
+		<method name="close_plaid_link">
+			<return type="void" />
+			<description>
+				Cancels Plaid Link: its page goes and [signal plaid_link_exit] arrives without an error. iOS only.
+			</description>
+		</method>
 		<method name="install_app_switcher_cover">
 			<return type="bool" />
 			<param index="0" name="r" type="float" />
@@ -30,11 +42,25 @@
 				[code]true[/code] while the app switcher cover is on screen. iOS only.
 			</description>
 		</method>
+		<method name="move_plaid_link">
+			<return type="void" />
+			<param index="0" name="x" type="float" />
+			<param index="1" name="y" type="float" />
+			<param index="2" name="w" type="float" />
+			<param index="3" name="h" type="float" />
+			<description>
+				Moves an open Plaid Link to another part of the screen (shares of the screen, 0-1). iOS only.
+			</description>
+		</method>
 		<method name="open_plaid_link">
 			<return type="bool" />
 			<param index="0" name="link_token" type="String" />
+			<param index="1" name="x" type="float" />
+			<param index="2" name="y" type="float" />
+			<param index="3" name="w" type="float" />
+			<param index="4" name="h" type="float" />
 			<description>
-				Opens Plaid Link over the game with a link token from the server. The result arrives as [signal plaid_link_success] or [signal plaid_link_exit]. Returns [code]false[/code] if Link can't open. iOS only.
+				Opens Plaid Link with a link token from the server, inside a part of the screen ([param x], [param y], [param w], [param h] are shares of the screen, 0-1). The result arrives as [signal plaid_link_success] or [signal plaid_link_exit]. Returns [code]false[/code] if Link can't open. iOS only.
 			</description>
 		</method>
 		<method name="set_app_switcher_cover_paused">
